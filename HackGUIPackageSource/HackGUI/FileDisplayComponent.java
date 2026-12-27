@@ -21,7 +21,7 @@ import java.awt.*;
 import javax.swing.*;
 import javax.swing.table.*;
 import java.io.*;
-import java.util.*;
+import java.util.ArrayList;
 
 /**
  * A component for displaying the contents of a text file in a table format.
@@ -29,7 +29,12 @@ import java.util.*;
 public class FileDisplayComponent extends JPanel {
 
     // The rows of the text file.
-    private String[] rows;
+    private ArrayList<String> rows = new ArrayList<>();
+
+    // Keep only the latest snapshot and selection if fast-forward outruns Swing.
+    private final Object updateLock = new Object();
+    private ArrayList<String> pendingRows;
+    private Integer pendingSelection;
 
     // The table for displaying the rows of the file
     private WideTable fileDisplayTable;
@@ -47,7 +52,6 @@ public class FileDisplayComponent extends JPanel {
      * Constructs a new FileDisplayComponent.
      */
     public FileDisplayComponent() {
-        rows = new String[0];
         jbInit();
     }
 
@@ -55,25 +59,20 @@ public class FileDisplayComponent extends JPanel {
      * Sets the selected row.
      */
     public void setSelectedRow(int row) {
-        selectedRow = row;
-        if (selectedRow >= 0)
-            Utilities.tableCenterScroll(this, fileDisplayTable, selectedRow);
-        repaint();
+        updateDisplay(null, row);
     }
 
     /**
      * Deletes the displayed file (from view only).
      */
     public void deleteContent() {
-        rows = new String[0];
-        fileDisplayTable.revalidate();
-        repaint();
+        updateDisplay(new ArrayList<>(), null);
     }
 
     /**
      * Refreshes the display.
      */
-    public void refresh() {
+    public synchronized void refresh() {
         setContents(fileName);
     }
 
@@ -82,25 +81,54 @@ public class FileDisplayComponent extends JPanel {
      */
     public synchronized void setContents (String fileName) {
         this.fileName = fileName;
-        BufferedReader reader;
-        Vector rowsVector = new Vector();
-        try {
-            reader = new BufferedReader(new FileReader(fileName));
+        ArrayList<String> contents = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(new FileReader(fileName))) {
             String line;
-            while((line = reader.readLine()) != null) {
-                rowsVector.addElement(line);
-            }
-            reader.close();
-        } catch (IOException ioe) {}
-        rows = new String[rowsVector.size()];
-        rowsVector.toArray(rows);
-        fileDisplayTable.clearSelection();
-        fileDisplayTable.revalidate();
-        try {
-            wait(50);
-        } catch (InterruptedException ie) {
+            while ((line = reader.readLine()) != null)
+                contents.add(line);
+        } catch (IOException ioe) {
+            // A missing file displays as an empty table.
         }
+        updateDisplay(contents, null);
+    }
 
+    private void updateDisplay(ArrayList<String> contents, Integer selection) {
+        synchronized (updateLock) {
+            boolean queued = pendingRows != null || pendingSelection != null;
+            if (contents != null)
+                pendingRows = contents;
+            if (selection != null)
+                pendingSelection = selection;
+            if (!SwingUtilities.isEventDispatchThread()) {
+                if (!queued)
+                    SwingUtilities.invokeLater(this::applyUpdates);
+                return;
+            }
+        }
+        applyUpdates();
+    }
+
+    private void applyUpdates() {
+        ArrayList<String> contents;
+        Integer selection;
+        synchronized (updateLock) {
+            contents = pendingRows;
+            selection = pendingSelection;
+            pendingRows = null;
+            pendingSelection = null;
+        }
+        if (contents != null) {
+            rows = contents;
+            ((FileDisplayTableModel)fileDisplayTable.getModel()).fireTableDataChanged();
+        }
+        if (selection != null) {
+            selectedRow = selection;
+            if (selectedRow >= 0 && selectedRow < rows.size()) {
+                // Update the viewport's scroll range before centering a newly added row.
+                scrollPane.validate();
+                Utilities.tableCenterScroll(this, fileDisplayTable, selectedRow);
+            }
+        }
         repaint();
     }
 
@@ -152,7 +180,7 @@ public class FileDisplayComponent extends JPanel {
          * Returns the number of rows.
          */
         public int getRowCount() {
-            return rows.length;
+            return rows.size();
         }
 
         /**
@@ -166,7 +194,7 @@ public class FileDisplayComponent extends JPanel {
          * Returns the value at a specific row and column.
          */
         public Object getValueAt(int row, int col) {
-            return rows[row];
+            return rows.get(row);
         }
 
         /**
