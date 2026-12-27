@@ -19,6 +19,8 @@ package SimulatorsGUI;
 
 import java.awt.*;
 import java.awt.event.*;
+import java.awt.geom.AffineTransform;
+import java.awt.image.*;
 import javax.swing.*;
 import Hack.CPUEmulator.*;
 import Hack.Utilities.*;
@@ -31,6 +33,11 @@ public class ScreenComponent extends JPanel implements ScreenGUI, ActionListener
     // the clock intervals for animation
     private static final int ANIMATION_CLOCK_INTERVALS = 50;
     private static final int STATIC_CLOCK_INTERVALS = 500;
+
+    // Avoid expanding an entire bitmap for a handful of occupied words.
+    private static final int BITMAP_THRESHOLD = 512;
+    private static final BasicStroke DEFAULT_STROKE = new BasicStroke();
+    private transient BufferedImage bitmap;
 
     // The screen memory array
     private short[] data;
@@ -149,21 +156,71 @@ public class ScreenComponent extends JPanel implements ScreenGUI, ActionListener
 
         super.paintComponent(g);
 
-        for (int i = 0; i < Definitions.SCREEN_SIZE; i++) {
-            if (data[i] != 0) {
-                if (data[i] == 0xffff) // draw a full line
-                    g.drawLine(x[i], y[i], x[i] + 15, y[i]);
-                else {
-                    short value = data[i];
-                    for (int j = 0; j < 16; j++) {
-                        if ((value & 0x1) == 1)
-                            // since there's no drawPixel, uses drawLine to draw one pixel
-                            g.drawLine(x[i] + j, y[i], x[i] + j, y[i]);
-
-                        value = (short)(value >> 1);
-                    }
+        // setContents aliases mutable memory, so inspect it on every paint.
+        int words = Definitions.SCREEN_SIZE_IN_WORDS;
+        int limit = Math.min(data.length, Definitions.SCREEN_SIZE);
+        int first = 0;
+        if (canBlit(g)) {
+            int occupied = 0;
+            for (int i = 0; i < words; i++) {
+                if (data[i] != 0 && ++occupied == BITMAP_THRESHOLD) {
+                    paintBitmap(g);
+                    first = words;
+                    break;
                 }
             }
+
+            // Legacy arrays have one entry per pixel. Preserve extra rows when
+            // painting into a taller target, but skip blocks outside the clip.
+            int end = 2 * words;
+            if (limit > end && !g.hitClip(x[0], y[end], Definitions.SCREEN_WIDTH,
+                                          y[limit - 1] - y[end] + 1))
+                limit = end;
         }
+
+        // Preserve point rasterization for scaled, stroked or composited graphics.
+        for (int i = first; i < limit; i++) {
+            int bits = data[i] & 0xffff;
+            while (bits != 0) {
+                int px = x[i] + Integer.numberOfTrailingZeros(bits);
+                g.drawLine(px, y[i], px, y[i]);
+                bits &= bits - 1;
+            }
+        }
+    }
+
+    private boolean canBlit(Graphics g) {
+        if (!(g instanceof Graphics2D))
+            return false;
+        Graphics2D graphics = (Graphics2D) g;
+        AffineTransform transform = graphics.getTransform();
+        return transform.getType() <= AffineTransform.TYPE_TRANSLATION
+            && transform.getTranslateX() == Math.rint(transform.getTranslateX())
+            && transform.getTranslateY() == Math.rint(transform.getTranslateY())
+            && graphics.getPaint() instanceof Color
+            && graphics.getColor().getAlpha() == 255
+            && AlphaComposite.SrcOver.equals(graphics.getComposite())
+            && DEFAULT_STROKE.equals(graphics.getStroke())
+            && graphics.getRenderingHint(RenderingHints.KEY_ANTIALIASING)
+                != RenderingHints.VALUE_ANTIALIAS_ON;
+    }
+
+    private void paintBitmap(Graphics g) {
+        // Transparent zero bits leave the background painted by Swing intact.
+        int rgb = g.getColor().getRGB();
+        if (bitmap == null || bitmap.getColorModel().getRGB(1) != rgb) {
+            IndexColorModel palette = new IndexColorModel(8, 2, new int[] {0, rgb},
+                                                           0, true, 0, DataBuffer.TYPE_BYTE);
+            bitmap = new BufferedImage(Definitions.SCREEN_WIDTH, Definitions.SCREEN_HEIGHT,
+                                       BufferedImage.TYPE_BYTE_INDEXED, palette);
+        }
+        byte[] pixels = ((DataBufferByte) bitmap.getRaster().getDataBuffer()).getData();
+        int offset = 0;
+        for (int i = 0; i < Definitions.SCREEN_SIZE_IN_WORDS; i++) {
+            int bits = data[i];
+            for (int j = 0; j < Definitions.BITS_PER_WORD; j++)
+                pixels[offset++] = (byte) ((bits >> j) & 1);
+        }
+        g.drawImage(bitmap, x[0], y[0], null);
     }
 }
