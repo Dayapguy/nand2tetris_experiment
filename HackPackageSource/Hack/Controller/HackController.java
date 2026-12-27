@@ -176,8 +176,8 @@ public class HackController
     // The single step task object
     private SingleStepTask singleStepTask;
 
-    // The fast forward task object
-    private FastForwardTask fastForwardTask;
+    // Each no-display run owns a distinct task, invalidated on stop.
+    private volatile FastForwardTask fastForwardTask;
 
     // The set animation mode task object
     private SetAnimationModeTask setAnimationModeTask;
@@ -186,10 +186,10 @@ public class HackController
     private SetNumericFormatTask setNumericFormatTask;
 
     // True if the system is in fast forward.
-    private boolean fastForwardRunning;
+    private volatile boolean fastForwardRunning;
 
     // True if the system is in Single Step.
-    private boolean singleStepRunning;
+    private volatile boolean singleStepRunning;
 
     // True if the script ended.
     private boolean scriptEnded;
@@ -252,7 +252,6 @@ public class HackController
         this.gui = gui;
         this.simulator = simulator;
         singleStepTask = new SingleStepTask();
-        fastForwardTask = new FastForwardTask();
         setAnimationModeTask = new SetAnimationModeTask();
         setNumericFormatTask = new SetNumericFormatTask();
         simulator.addListener(this);
@@ -326,6 +325,7 @@ public class HackController
 
     // Puts the controller into stop mode
     private void stopMode() {
+        fastForwardTask = null;
         if (fastForwardRunning) {
             if (gui != null) {
                 timer.stop();
@@ -361,15 +361,17 @@ public class HackController
         gui.disableAnimationModes();
         gui.disableLoadProgram();
 
+        FastForwardTask task = animationMode == NO_DISPLAY_CHANGES ? new FastForwardTask() : null;
+        fastForwardTask = task;
         fastForwardRunning = true;
         simulator.prepareFastForward();
 
-        if (animationMode != NO_DISPLAY_CHANGES)
+        if (task == null)
             timer.start();
         else {
             displayMessage("Running...", false);
             gui.disableSpeedSlider();
-            Thread t = new Thread(fastForwardTask);
+            Thread t = new Thread(task);
             t.start();
         }
     }
@@ -1092,25 +1094,23 @@ public class HackController
 
     // Performs the fast forward task
     class FastForwardTask implements Runnable {
-        public synchronized void run() {
-            try {
-                System.runFinalization();
-                System.gc();
-                wait(300);
-            } catch (InterruptedException ie) {
-            }
-
+        public void run() {
             int count = 0;
             int rounds = FASTFORWARD_SPEED_FUNCTION[currentSpeedUnit - 1];
 
-            while (fastForwardRunning) {
-                singleStep();
+            while (true) {
+                synchronized (HackController.this) {
+                    // Stop/restart may have replaced us while we waited to step.
+                    if (fastForwardTask != this)
+                        return;
+                    singleStep();
+                }
 
                 // waits for 1 ms each constant amount of commands
                 if (count == rounds) {
                     count = 0;
                     try {
-                        wait(1);
+                        Thread.sleep(1);
                     } catch (InterruptedException ie) {}
                 }
 
