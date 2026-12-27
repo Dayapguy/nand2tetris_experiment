@@ -166,32 +166,69 @@ public class ProgramComponent extends JPanel implements VMProgramGUI {
      * Sets the contents of the gui with the first instructionsLength
 	 * instructions from the given array of instructions.
      */
-    public synchronized void setContents(VMEmulatorInstruction[] newInstructions,
-										 int newInstructionsLength) {
-        instructions = new VMEmulatorInstruction[newInstructionsLength];
-        System.arraycopy(newInstructions,0,instructions,0,newInstructionsLength);
-        programTable.revalidate();
-        try {
-            wait(100);
-        } catch (InterruptedException ie) {}
-        searchWindow.setInstructions(instructions);
+    public void setContents(VMEmulatorInstruction[] newInstructions, int newInstructionsLength) {
+        VMEmulatorInstruction[] copy = new VMEmulatorInstruction[newInstructionsLength];
+        System.arraycopy(newInstructions, 0, copy, 0, newInstructionsLength);
+        updateProgram(copy, null);
     }
 
     /**
      * Sets the current instruction with the given instruction index.
      */
     public void setCurrentInstruction(int instructionIndex) {
-        this.instructionIndex = instructionIndex;
-        Utilities.tableCenterScroll(this, programTable, instructionIndex);
+        updateProgram(null, instructionIndex);
     }
 
     /**
      * Resets the contents of this ProgramComponent.
      */
     public void reset() {
-        instructions = new VMEmulatorInstruction[0];
-        programTable.clearSelection();
-        repaint();
+        updateProgram(new VMEmulatorInstruction[0], -1);
+    }
+
+    // Keep only the latest worker updates if the VM runs faster than Swing.
+    // EDT calls drain pending changes immediately, so a clear cannot be
+    // overtaken by an older queued load. Never wait for Swing under a VM lock.
+    private final Object updateLock = new Object();
+    private VMEmulatorInstruction[] pendingContents;
+    private Integer pendingIndex;
+
+    private void updateProgram(VMEmulatorInstruction[] contents, Integer index) {
+        boolean onEDT = SwingUtilities.isEventDispatchThread();
+        boolean schedule;
+        synchronized (updateLock) {
+            schedule = pendingContents == null && pendingIndex == null;
+            if (contents != null)
+                pendingContents = contents;
+            if (index != null)
+                pendingIndex = index;
+        }
+        if (onEDT)
+            applyProgramUpdate();
+        else if (schedule)
+            SwingUtilities.invokeLater(this::applyProgramUpdate);
+    }
+
+    private void applyProgramUpdate() {
+        VMEmulatorInstruction[] contents;
+        Integer index;
+        synchronized (updateLock) {
+            contents = pendingContents;
+            index = pendingIndex;
+            pendingContents = null;
+            pendingIndex = null;
+        }
+        if (contents != null) {
+            instructions = contents;
+            searchWindow.setInstructions(instructions);
+            model.fireTableDataChanged();
+            // The next scroll needs the new table height in this same EDT turn.
+            scrollPane.validate();
+        }
+        if (index != null) {
+            instructionIndex = index;
+            Utilities.tableCenterScroll(this, programTable, instructionIndex);
+        }
     }
 
     /**
