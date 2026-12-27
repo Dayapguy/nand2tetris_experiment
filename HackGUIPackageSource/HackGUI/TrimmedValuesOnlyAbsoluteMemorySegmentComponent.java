@@ -20,6 +20,7 @@ package HackGUI;
 import javax.swing.table.*;
 import javax.swing.*;
 import java.awt.*;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * An AbsolutePointedMemorySegmentComponent that displays only the values column and
@@ -48,12 +49,24 @@ public class TrimmedValuesOnlyAbsoluteMemorySegmentComponent extends AbsolutePoi
     /**
      * Sets the pointer with the given pointer address.
      */
-    public synchronized void setPointer(int pointerAddress) {
+    public void setPointer(int pointerAddress) {
+        if (SwingUtilities.isEventDispatchThread()) {
+            updatePointer(pointerAddress);
+        } else {
+            // Finish scrolling before the controller starts its next animation,
+            // even if the waiting thread is interrupted.
+            CompletableFuture.runAsync(() -> updatePointer(pointerAddress),
+                                       SwingUtilities::invokeLater).join();
+        }
+    }
+
+    private void updatePointer(int pointerAddress) {
         this.pointerAddress = (short)pointerAddress;
         segmentTable.revalidate();
-        try {
-            wait(100);
-        } catch (InterruptedException ie) {}
+        // The row count follows the pointer. Apply the new view size before
+        // scrollRectToVisible clamps the target to the old table bounds.
+        scrollPane.doLayout();
+        scrollPane.getViewport().doLayout();
         scrollToPointer();
     }
 
@@ -61,8 +74,6 @@ public class TrimmedValuesOnlyAbsoluteMemorySegmentComponent extends AbsolutePoi
      * Scrolls the table to the pointer location.
      */
     protected void scrollToPointer() {
-        JScrollBar bar = scrollPane.getVerticalScrollBar();
-        int beforeScrollValue = bar.getValue();
         Rectangle r = segmentTable.getCellRect(pointerAddress - startAddress - 1, 0, true);
         segmentTable.scrollRectToVisible(r);
         repaint();
