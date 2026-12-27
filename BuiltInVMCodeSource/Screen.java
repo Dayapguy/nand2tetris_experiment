@@ -75,6 +75,14 @@ public class Screen extends JackOSClass {
 		if (x1 < 0 || x1 >= SCREEN_WIDTH || y1 < 0 || y1 >= SCREEN_HEIGHT ||
 			x2 < 0 || x2 >= SCREEN_WIDTH || y2 < 0 || y2 >= SCREEN_HEIGHT) {
 			callFunction("Sys.error", SCREEN_DRAWLINE_ILLEGAL_COORDS);
+        } else if (y1 == y2) {
+            // Draw a horizontal line one screen word at a time, left to right.
+            if (x1 <= x2) {
+                drawRectangle(x1, y1, x2, y2);
+            } else {
+                drawRectangle(x2, y1, x1, y2);
+            }
+            return;
         }
         int dx = x2 - x1;
 		if (dx < 0) dx = -dx;
