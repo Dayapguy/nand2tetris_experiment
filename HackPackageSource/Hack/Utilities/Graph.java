@@ -78,6 +78,32 @@ public class Graph {
         return doPathExists(source, destination, marked);
     }
 
+    /** Returns the nodes reachable from source, including source itself. */
+    public Set<Object> reachableFrom(Object source) {
+        Set<Object> marked = new HashSet<Object>();
+        ArrayDeque<Object> pending = new ArrayDeque<Object>();
+        marked.add(source);
+        pending.add(source);
+        while (!pending.isEmpty()) {
+            Set<?> edges = (Set<?>)graph.get(pending.remove());
+            if (edges != null) {
+                for (Object target : edges)
+                    if (marked.add(target))
+                        pending.add(target);
+            }
+        }
+        return marked;
+    }
+
+    /** Returns the nodes that can reach destination, including destination itself. */
+    public Set<Object> reaching(Object destination) {
+        Graph reverse = new Graph();
+        for (Object source : graph.keySet())
+            for (Object target : (Set<?>)graph.get(source))
+                reverse.addEdge(target, source);
+        return reverse.reachableFrom(destination);
+    }
+
     // Finds recursively using the DFS algorithm if there is a path from the
     // source to destination.
     private boolean doPathExists(Object source, Object destination, Set marked) {

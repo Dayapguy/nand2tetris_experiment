@@ -75,11 +75,13 @@ public class CompositeGateClass extends GateClass {
 
         readParts(input);
 
-        Graph graph = createConnectionsGraph();
+        // A Vector key would hash every part on each edge insertion.
+        Object masterPart = new Object();
+        Graph graph = createConnectionsGraph(masterPart);
 
         // runs the topological sort, starting from the "master parts" node,
         // which connects to all the parts. This will also check for circles.
-        Object[] topologicalOrder = graph.topologicalSort(partsList);
+        Object[] topologicalOrder = graph.topologicalSort(masterPart);
 
         if (graph.hasCircle())
             throw new HDLException("This chip has a circle in its parts connections");
@@ -93,23 +95,27 @@ public class CompositeGateClass extends GateClass {
                 partsOrder[counter++] = ((Integer)topologicalOrder[i]).intValue();
         }
 
-        // for each input pin, check if there is a path in the graph to an output pin
-        // (actually to the "master output", which all outputs connect to).
-        // If there is, the input is not clocked. Otherwise, it is.
-        for (int i = 0; i < inputPinsInfo.length; i++)
-            isInputClocked[i] = !graph.pathExists(inputPinsInfo[i], outputPinsInfo);
-
-        // for each output pin, check if there is a path in the graph from any input pin
-        // (actually from the "master input", which connects to all inputs) to this output pin.
-        // If there is, the output is not clocked. Otherwise, it is.
+        // Only combinational paths connect the master input and master output.
+        Set<Object> fromInputs = graph.reachableFrom(inputPinsInfo);
         for (int i = 0; i < outputPinsInfo.length; i++)
-            isOutputClocked[i] = !graph.pathExists(inputPinsInfo, outputPinsInfo[i]);
+            isOutputClocked[i] = !fromInputs.contains(outputPinsInfo[i]);
+
+        // For a single input the forward search already answers both questions.
+        if (inputPinsInfo.length == 1) {
+            isInputClocked[0] = !fromInputs.contains(outputPinsInfo);
+        } else if (inputPinsInfo.length > 1) {
+            Set<Object> toOutputs = graph.reaching(outputPinsInfo);
+            for (int i = 0; i < inputPinsInfo.length; i++)
+                isInputClocked[i] = !toOutputs.contains(inputPinsInfo[i]);
+        }
     }
 
     // Reads the parts list from the given HDL input
     private void readParts(HDLTokenizer input)
      throws HDLException {
         boolean endOfParts = false;
+        // Resolve names afresh for each PARTS block, respecting local HDL overrides.
+        Map<String, GateClass> partClasses = new HashMap<String, GateClass>();
 
         while (input.hasMoreTokens() && !endOfParts) {
 
@@ -124,7 +130,11 @@ public class CompositeGateClass extends GateClass {
                     input.HDLError("A GateClass name is expected");
 
                 String partName = input.getIdentifier();
-                GateClass gateClass = getGateClass(partName, false);
+                GateClass gateClass = partClasses.get(partName);
+                if (gateClass == null) {
+                    gateClass = getGateClass(partName, false);
+                    partClasses.put(partName, gateClass);
+                }
                 partsList.addElement(gateClass);
                 isClocked = isClocked || gateClass.isClocked;
                 int partNumber = partsList.size() - 1;
@@ -404,15 +414,14 @@ public class CompositeGateClass extends GateClass {
       The nodes in the graph are:
       1. Internal parts, represented with Integer objects containing the part's numbers.
       2. Input, Output, Internal and special nodes, represented with their PinInfo objects.
-      3. One "master part" node that connects to all the internal parts, represented with the
-         partsList vector.
+      3. One "master part" object that connects to all the internal parts.
       4. One "master output" node that all output nodes connect to, represented with the
          outputPinsInfo array.
       5. One "master input" node that connects to all input nodes, represented with the
          inputPinsInfo array.
       Edges are not created between internal nodes and clocked part inputs.
     */
-    private Graph createConnectionsGraph() {
+    private Graph createConnectionsGraph(Object masterPart) {
         Graph graph = new Graph();
         Iterator connectionIter = connections.iterator();
 
@@ -461,7 +470,7 @@ public class CompositeGateClass extends GateClass {
 
         // connect the "master part" node to all the parts.
         for (int i = 0; i < partsList.size(); i++)
-            graph.addEdge(partsList, new Integer(i));
+            graph.addEdge(masterPart, new Integer(i));
 
         // connect all output pins to the "master output" node
         for (int i = 0; i < outputPinsInfo.length; i++)
