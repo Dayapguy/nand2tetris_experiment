@@ -33,8 +33,26 @@ public class CallStackComponent extends JPanel implements CallStackGUI {
     // Default number of visible rows
     protected static final int DEFAULT_VISIBLE_ROWS = 10;
 
-    // The vector containing the method names of this call stack.
-    private Vector methodNames;
+    private final MethodNames methodNames = new MethodNames();
+
+    // Reuse Vector's storage and synchronized table reads. setSize also
+    // clears references to frames that have been popped.
+    private static final class MethodNames extends Vector<Object> {
+        int snapshot(Vector<?> source) {
+            // Only give the backing array to Vector's own copyInto implementation.
+            if (source.getClass() != Vector.class)
+                source = new Vector<Object>(source);
+
+            synchronized (source) {
+                synchronized (this) {
+                    int size = source.size();
+                    setSize(size);
+                    source.copyInto(elementData);
+                    return size;
+                }
+            }
+        }
+    }
 
     // The table representing this callStack.
     private JTable callStackTable;
@@ -52,7 +70,6 @@ public class CallStackComponent extends JPanel implements CallStackGUI {
      * Constructs a new CallStackComponent.
      */
     public CallStackComponent() {
-        methodNames = new Vector();
         model = new CallStackTableModel();
         callStackTable = new JTable(model);
         jbInit();
@@ -63,10 +80,10 @@ public class CallStackComponent extends JPanel implements CallStackGUI {
      * Sets the call stack with the given vector of method names.
      */
     public void setContents(Vector newMethodNames) {
-        methodNames = (Vector)newMethodNames.clone();
+        int size = methodNames.snapshot(newMethodNames);
         callStackTable.revalidate();
 
-        Rectangle r = callStackTable.getCellRect(newMethodNames.size() - 1, 0, true);
+        Rectangle r = callStackTable.getCellRect(size - 1, 0, true);
         callStackTable.scrollRectToVisible(r);
         repaint();
     }
